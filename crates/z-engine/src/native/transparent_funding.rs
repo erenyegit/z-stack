@@ -108,7 +108,7 @@ fn balance_candidates(
     target: u32,
     network: Network,
 ) -> rusqlite::Result<Vec<(TxId, BlockHeight)>> {
-    let expiry = zcash_primitives::transaction::builder::DEFAULT_TX_EXPIRY_DELTA;
+    let expiry = zcash_primitives::transaction::builder::NU8_DEFAULT_TX_EXPIRY_DELTA;
     let sql = format!("SELECT DISTINCT t.txid,t.mined_height,length(t.raw)
         FROM transactions t JOIN transparent_received_outputs u ON u.transaction_id=t.id_tx
         WHERE t.tx_index IS NULL
@@ -561,6 +561,9 @@ mod tests {
             Network::Regtest,
             zcash_client_sqlite::util::SystemClock,
             rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        )
+        .with_transparent_ledger_mode(
+            zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
         );
         let seed = secrecy::SecretVec::new(vec![7; 32]);
         zcash_client_sqlite::wallet::init::init_wallet_db(
@@ -574,7 +577,10 @@ mod tests {
         );
         let (account, _) = db.create_account("test", &seed, &birthday, None).unwrap();
         db.update_chain_tip(199.into()).unwrap();
-        db.with_orchard_tree_mut(|tree| tree.checkpoint(199.into()))
+        // ZIP-218 anchor depth under rc.8 resolves the max checkpoint at or
+        // below `target - 1 - confirmations` (198 for a 199 tip): a checkpoint
+        // at the tip itself never qualifies, so classify no longer starts.
+        db.with_orchard_tree_mut(|tree| tree.checkpoint(100.into()))
             .unwrap();
         let addresses: Vec<_> = db
             .get_transparent_receivers(account, true, true)

@@ -90,6 +90,53 @@ enum Cmd {
         transparent: bool,
     },
     Balance,
+    /// Post-quantum transparent (ZIP 333) status: NU8 activation, provisioning,
+    /// discovery coverage and confirmed balance. Never contacts the network.
+    PqStatus,
+    /// Public PQ transparent discovery against the configured server. Provisions
+    /// the initial key window first, so it authenticates like a spend.
+    PqSync {
+        /// One-shot BIP-39 for a view-only wallet. Prefer `--mnemonic-stdin`.
+        #[arg(long)]
+        mnemonic: Option<String>,
+        /// Read one-shot BIP-39 from stdin (one line).
+        #[arg(long)]
+        mnemonic_stdin: bool,
+    },
+    /// Issue this account's post-quantum transparent address. Payments to the
+    /// same PQ key are publicly linked; prefer the shielded receiver when the
+    /// sender supports it.
+    PqAddress {
+        #[arg(long)]
+        mnemonic: Option<String>,
+        #[arg(long)]
+        mnemonic_stdin: bool,
+        /// Print the PQ-only receiver (no paired shielded receiver): the migration
+        /// target for legacy transparent funds.
+        #[arg(long)]
+        pq_only: bool,
+    },
+    /// Quote a payment funded by PQ transparent and legacy transparent coins.
+    PqQuote {
+        #[arg(long)]
+        to: String,
+        /// Zatoshis. Omit to quote send-max.
+        #[arg(long)]
+        amount: Option<u64>,
+    },
+    /// Reserve, sign, commit and broadcast a PQ transparent payment. Shielded
+    /// recipients go through `send`; this path requires a transparent or PQ
+    /// transparent receiver.
+    PqSend {
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        amount: u64,
+        #[arg(long)]
+        mnemonic: Option<String>,
+        #[arg(long)]
+        mnemonic_stdin: bool,
+    },
     Shield {
         /// Minimum transparent zatoshis to include (default 100_000)
         #[arg(long, default_value_t = 100_000)]
@@ -109,6 +156,10 @@ enum Cmd {
         amount: u64,
         #[arg(long)]
         memo: Option<String>,
+        /// Permit a transparent or transparent-only receiver (unshielding).
+        /// The output is public; use only for migrations and regtest fixtures.
+        #[arg(long)]
+        unshield: bool,
         /// One-shot BIP-39 for a view-only wallet. Prefer `--mnemonic-stdin`.
         #[arg(long)]
         mnemonic: Option<String>,
@@ -450,10 +501,12 @@ async fn main() -> anyhow::Result<()> {
                 println!("shielded txid: {t}");
             }
         }
-        Cmd::Send {
-            to,
-            amount,
-            memo,
+        Cmd::PqStatus => {
+            let wallet = NativeWallet::open(&wallet_dir)?;
+            let status = wallet.pq_status()?;
+            println!("{}", serde_json::to_string_pretty(&status)?);
+        }
+        Cmd::PqSync {
             mnemonic,
             mnemonic_stdin,
         } => {
@@ -463,7 +516,67 @@ async fn main() -> anyhow::Result<()> {
                 anyhow::bail!("provide --passphrase, --windows-credential, or --mnemonic-stdin");
             }
             let wallet = NativeWallet::open(&wallet_dir)?;
-            let txids = wallet.send(&auth, &to, amount, memo.as_deref()).await?;
+            match wallet.pq_sync(Some(&auth)).await? {
+                Some(status) => println!("{}", serde_json::to_string_pretty(&status)?),
+                None => println!("discovery incomplete: key refill pending; run pq-sync again"),
+            }
+        }
+        Cmd::PqAddress {
+            mnemonic,
+            mnemonic_stdin,
+            pq_only,
+        } => {
+            let mut auth = auth;
+            auth.mnemonic = take_one_shot_mnemonic(mnemonic, mnemonic_stdin)?;
+            if auth.passphrase.is_none() && !auth.windows_credential && auth.mnemonic.is_none() {
+                anyhow::bail!("provide --passphrase, --windows-credential, or --mnemonic-stdin");
+            }
+            let wallet = NativeWallet::open(&wallet_dir)?;
+            if pq_only {
+                println!("{}", wallet.pq_receiver(&auth)?);
+            } else {
+                println!("{}", wallet.pq_address(&auth)?);
+            }
+        }
+        Cmd::PqQuote { to, amount } => {
+            let wallet = NativeWallet::open(&wallet_dir)?;
+            let quote = wallet.pq_quote(&to, amount)?;
+            println!("{}", serde_json::to_string_pretty(&quote)?);
+        }
+        Cmd::PqSend {
+            to,
+            amount,
+            mnemonic,
+            mnemonic_stdin,
+        } => {
+            let mut auth = auth;
+            auth.mnemonic = take_one_shot_mnemonic(mnemonic, mnemonic_stdin)?;
+            if auth.passphrase.is_none() && !auth.windows_credential && auth.mnemonic.is_none() {
+                anyhow::bail!("provide --passphrase, --windows-credential, or --mnemonic-stdin");
+            }
+            let wallet = NativeWallet::open(&wallet_dir)?;
+            let txid = wallet.pq_send(&auth, &to, amount).await?;
+            println!("sent txid: {txid}");
+        }
+        Cmd::Send {
+            to,
+            amount,
+            memo,
+            unshield,
+            mnemonic,
+            mnemonic_stdin,
+        } => {
+            let mut auth = auth;
+            auth.mnemonic = take_one_shot_mnemonic(mnemonic, mnemonic_stdin)?;
+            if auth.passphrase.is_none() && !auth.windows_credential && auth.mnemonic.is_none() {
+                anyhow::bail!("provide --passphrase, --windows-credential, or --mnemonic-stdin");
+            }
+            let wallet = NativeWallet::open(&wallet_dir)?;
+            let txids = if unshield {
+                wallet.send_unshielding(&auth, &to, amount).await?
+            } else {
+                wallet.send(&auth, &to, amount, memo.as_deref()).await?
+            };
             for t in txids {
                 println!("sent txid: {t}");
             }

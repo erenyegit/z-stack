@@ -10,6 +10,9 @@ pub(super) fn work(
 ) -> Option<BTreeMap<TxId, MemoStatus>> {
     // Borrow the existing query-only connection: history must not migrate a store to label it.
     let db = WalletDb::from_connection(conn, network, SystemClock, new_rng())
+        .with_transparent_ledger_mode(
+            zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
+        )
         .with_enhancement_mode(EnhancementMode::PrivateIronwood);
     let Ok(work) = db.transaction_enhancement_work() else {
         return None;
@@ -36,6 +39,13 @@ pub(super) fn work(
             TransactionEnhancementWork::Private(EnhancePirWork::Suspended(
                 EnhancePirSuspension::OutgoingNotRecoverable(request),
             )) => {
+                unavailable.insert(request.request_id().txid());
+            }
+            TransactionEnhancementWork::Private(EnhancePirWork::Suspended(
+                EnhancePirSuspension::Rejected(request),
+            )) => {
+                // Rejected three times and suspended until a rescan; neither pending
+                // nor permanently unrecoverable.
                 unavailable.insert(request.request_id().txid());
             }
         }

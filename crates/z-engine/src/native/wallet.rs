@@ -16,6 +16,7 @@ pub use recovery_blocks::{verify_regtest_recovery_blocks, VerifiedRegtestRecover
 pub use recovery_cancellation::RecoveryCancellation;
 mod memo_status;
 mod payments;
+mod pq;
 mod shared_memos;
 #[cfg(feature = "transparent-pir")]
 mod transparent_pir;
@@ -72,6 +73,7 @@ use zcash_client_backend::{
     data_api::{
         enhance_pir::{EnhancePirRead, EnhancementMode, TransactionEnhancementWork},
         status::{TransactionStatusMode, TransactionStatusRead, TransactionStatusWork},
+        transparent_ledger::TransparentLedgerMode,
         wallet::decrypt_and_store_transaction,
         wallet::{
             create_proposed_transactions,
@@ -689,10 +691,17 @@ fn open_wallet_connection_with_durability(
 
 fn open_wallet_db_with_durability(path: &Path, network: ZNetwork, durable: bool) -> Result<Db> {
     let conn = open_wallet_connection_with_durability(path, durable)?;
+    // Public transparent discovery is the z-engine default. A wallet that opts
+    // into private transparent retrieval applies `PrivateRequired` durably on
+    // top; PQ transparent discovery then refuses rather than leaking addresses.
     Ok(
         WalletDb::from_connection(conn, network, SystemClock, new_rng())
+            .with_transparent_ledger_mode(
+                zcash_client_backend::data_api::transparent_ledger::TransparentLedgerMode::Public,
+            )
             .with_enhancement_mode(EnhancementMode::Standard)
-            .with_status_mode(TransactionStatusMode::Public),
+            .with_status_mode(TransactionStatusMode::Public)
+            .with_transparent_ledger_mode(TransparentLedgerMode::Public),
     )
 }
 
@@ -1427,7 +1436,9 @@ impl NativeWallet {
             .map_err(|e| EngineError::WalletDb(format!("address: {e:?}")))?
             .0
             .encode(&network);
-        let ufvk_str = ufvk.encode(&network);
+        let ufvk_str = ufvk
+            .encode(&network)
+            .map_err(|e| EngineError::WalletDb(format!("ufvk: {e}")))?;
 
         if let Some(source) = source {
             source.enroll(&paths.root)?;
@@ -1660,7 +1671,9 @@ impl NativeWallet {
             .map_err(|e| EngineError::WalletDb(format!("address: {e:?}")))?
             .0
             .encode(&network);
-        let ufvk_str = ufvk.encode(&network);
+        let ufvk_str = ufvk
+            .encode(&network)
+            .map_err(|e| EngineError::WalletDb(format!("ufvk: {e}")))?;
 
         if let Some(source) = source {
             source.enroll(&paths.root)?;
@@ -2093,7 +2106,8 @@ impl NativeWallet {
             .map_err(|e| EngineError::WalletDb(format!("get_account: {e}")))?
             .ok_or(EngineError::NoAccount)?;
         let ufvk = account.ufvk().ok_or(EngineError::NoAccount)?;
-        Ok(ufvk.encode(&self.network))
+        ufvk.encode(&self.network)
+            .map_err(|e| EngineError::WalletDb(format!("ufvk: {e}")))
     }
 
     pub fn set_unlock_policy(&mut self, policy: UnlockPolicy) -> Result<()> {
@@ -2811,6 +2825,8 @@ impl NativeWallet {
             if let Some(stripped) = zcash_keys::address::UnifiedAddress::from_receivers(
                 legacy.orchard().cloned(),
                 legacy.sapling().cloned(),
+                None,
+                None,
                 None,
             ) {
                 return Ok(stripped.encode(&self.network));
@@ -3589,7 +3605,11 @@ impl NativeWallet {
 
     async fn recover_spend_checkpoints(&self, scanned: u32) -> Result<()> {
         let confirmations = crate::confirmations_policy(self.network).trusted();
-        let expected = scanned.saturating_sub(confirmations.get() - 1);
+        // Upstream anchors the spend frontier at target - 1 - confirmations
+        // (ZIP 218 depth measured behind the chain tip); the earliest spend
+        // target is scanned + 1, so the required checkpoint is scanned -
+        // confirmations.
+        let expected = scanned.saturating_sub(confirmations.get());
         // A new wallet cannot have a spendable receipt before its birthday.
         if scanned < self.meta.birthday_height || expected < self.meta.birthday_height {
             return Ok(());
@@ -4266,6 +4286,25 @@ impl NativeWallet {
             .await
     }
 
+    /// Explicit unshielding send to a transparent or unified receiver, for
+    /// operators and regtest fixtures. Not part of the default payment flow.
+    pub async fn send_unshielding(
+        &self,
+        auth: &SeedAuth,
+        to: &str,
+        amount_zatoshis: u64,
+    ) -> Result<Vec<String>> {
+        self.send_with_policy_unshield(
+            auth,
+            to,
+            amount_zatoshis,
+            None,
+            shielded_spend_policy(),
+            true,
+        )
+        .await
+    }
+
     pub async fn send(
         &self,
         auth: &SeedAuth,
@@ -4301,9 +4340,29 @@ impl NativeWallet {
         memo: Option<&str>,
         policy: SpendPolicy,
     ) -> Result<Vec<String>> {
+        self.send_with_policy_unshield(auth, to, amount_zatoshis, memo, policy, false)
+            .await
+    }
+
+    /// `send_with_policy` with an explicit operator override for transparent
+    /// destinations. Unshielding is consensus-valid (only coinbase must be
+    /// shielded first) and required for migrations, exchange withdrawals and
+    /// regtest fixtures; it stays out of the product default and the wasm
+    /// surface because a transparent output is public.
+    async fn send_with_policy_unshield(
+        &self,
+        auth: &SeedAuth,
+        to: &str,
+        amount_zatoshis: u64,
+        memo: Option<&str>,
+        policy: SpendPolicy,
+        allow_transparent: bool,
+    ) -> Result<Vec<String>> {
         let _lease = self.network_operation_lease()?;
         self.ensure_recovery_selection_ready()?;
-        crate::keys::assert_shielded_send_dest(to, crate::keys::SendDestPolicy::Shielded)?;
+        if !allow_transparent {
+            crate::keys::assert_shielded_send_dest(to, crate::keys::SendDestPolicy::Shielded)?;
+        }
         let db = self.open_db()?;
         let account = Self::primary_account_id(&db)?;
         let seed = self.load_seed(auth)?;
@@ -5255,7 +5314,7 @@ mod tests {
     /// `restore_ufvk_with_birthday` imports it), and not to another seed.
     #[test]
     fn orchard_only_ufvk_account_is_found_by_its_seed_ufvk() {
-        use zcash_address::unified::{Encoding, Fvk, Ufvk};
+        use zcash_address::unified::{Encoding, Fvk, Ufvk, Uitem};
         let seed_ufvk = |phrase: &str| {
             let seed = bip39::Mnemonic::parse_normalized(phrase)
                 .unwrap()
@@ -5269,9 +5328,14 @@ mod tests {
         );
         let orchard_only = UnifiedFullViewingKey::decode(
             &ZNetwork::Regtest,
-            &Ufvk::try_from_items(vec![Fvk::Orchard(full.orchard().unwrap().to_bytes())])
-                .unwrap()
-                .encode(&zcash_protocol::consensus::NetworkType::Regtest),
+            &Ufvk::try_from_items(
+                zcash_address::unified::Revision::R0,
+                vec![Uitem::Data(Fvk::Orchard(
+                    full.orchard().unwrap().to_bytes(),
+                ))],
+            )
+            .unwrap()
+            .encode(&zcash_protocol::consensus::NetworkType::Regtest),
         )
         .unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -5797,7 +5861,7 @@ mod tests {
             .unwrap(),
             NativeWallet::restore_ufvk(
                 &root,
-                &ufvk.encode(&ZNetwork::Regtest),
+                &ufvk.encode(&ZNetwork::Regtest).unwrap(),
                 ZNetwork::Regtest,
                 Some(server),
                 1,

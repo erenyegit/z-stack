@@ -185,7 +185,10 @@ impl WebWallet {
     }
     pub fn private_enhance_work(&self) -> Result<Vec<PrivateEnhanceRequest>> {
         self.ensure_scan_healthy()?;
-        let owner = self.decode_ufvk()?.encode(&self.network());
+        let owner = self
+            .decode_ufvk()?
+            .encode(&self.network())
+            .map_err(|e| refused(&format!("ufvk_encode_{e}")))?;
         Ok(self
             .private_enhance
             .iter()
@@ -234,7 +237,11 @@ impl WebWallet {
         record: &[u8],
     ) -> Result<EnhancePirStoreResult> {
         self.ensure_scan_healthy()?;
-        if request.owner != self.decode_ufvk()?.encode(&self.network()) {
+        let owner = self
+            .decode_ufvk()?
+            .encode(&self.network())
+            .map_err(|e| refused(&format!("ufvk_encode_{e}")))?;
+        if request.owner != owner {
             return Err(refused("enhance_wallet_mismatch"));
         }
         let Some(action) = self.private_enhance.iter().find(|a| **a == request.action) else {
@@ -421,15 +428,21 @@ impl Apply<'_> {
                     && n.mined_height == self.captured.height
             })
             .map(|n| {
+                let scope = if n.scope == 0 {
+                    Scope::External
+                } else {
+                    Scope::Internal
+                };
+                let ufvk = self.wallet.decode_ufvk()?;
+                let ivk = ufvk
+                    .orchard()
+                    .map(|fvk| fvk.to_ivk(scope))
+                    .ok_or_else(|| refused("enhance_no_orchard_ivk"))?;
                 Ok(PendingIronwoodMemo {
                     request_id: self.request()?.request_id(),
                     account_id: 0,
                     note: WebWallet::decode_spend_note(n)?,
-                    scope: if n.scope == 0 {
-                        Scope::External
-                    } else {
-                        Scope::Internal
-                    },
+                    ivk: ivk.prepare(),
                     ephemeral_key: bytes(&self.captured.ephemeral_key)?,
                     compact_ciphertext: bytes(&self.captured.prefix)?,
                 })
@@ -535,7 +548,7 @@ impl EnhancePirStorage for Apply<'_> {
         _: Position,
     ) -> Result<Option<PendingIronwoodMetadata<u32>>> {
         Ok(Some(match self.incoming()? {
-            Some(p) => PendingIronwoodMetadata::Incoming(p),
+            Some(p) => PendingIronwoodMetadata::Incoming(Box::new(p)),
             None => PendingIronwoodMetadata::Compact(self.request()?.request_id()),
         }))
     }
@@ -677,7 +690,7 @@ mod tests {
         w.retain_enhance_candidates(vec![other_height]);
         assert_eq!(w.private_enhance.len(), 1);
 
-        let owner = w.decode_ufvk().unwrap().encode(&w.network());
+        let owner = w.decode_ufvk().unwrap().encode(&w.network()).unwrap();
         let action = w.private_enhance[0].clone();
         w.track_tx(&txid).mined_height = Some(HEIGHT);
         assert!(w.private_enhance_work().unwrap().is_empty());
@@ -818,7 +831,11 @@ mod tests {
         let record = EnhanceRecord::from_parts(EnhanceRecordParts {
             enc_ciphertext_suffix: ciphertext[52..].try_into().unwrap(),
             cv_net: cv.to_bytes(),
-            out_ciphertext: enc.encrypt_outgoing_plaintext(&cv, &cmx, &mut rand_08::thread_rng()),
+            out_ciphertext: enc.encrypt_outgoing_plaintext(
+                &cv,
+                &cmx,
+                &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+            ),
             has_transparent_inputs: false,
             has_transparent_outputs: false,
             metadata: EnhanceTransactionMetadata::new(HEIGHT + 500, fee).unwrap(),

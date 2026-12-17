@@ -383,7 +383,9 @@ pub fn account_from_mnemonic(
         network,
         account_index,
         unified_address: ua.encode(&network),
-        ufvk: ufvk.encode(&network),
+        ufvk: ufvk
+            .encode(&network)
+            .map_err(|e| EngineError::Message(format!("ufvk: {e}")))?,
         transparent_address,
     })
 }
@@ -431,7 +433,9 @@ pub fn account_from_ufvk(
         network,
         account_index,
         unified_address: ua.encode(&network),
-        ufvk: ufvk.encode(&network),
+        ufvk: ufvk
+            .encode(&network)
+            .map_err(|e| EngineError::Message(format!("ufvk: {e}")))?,
         transparent_address,
     })
 }
@@ -707,10 +711,11 @@ mod tests {
 
     #[test]
     fn ufvk_covers_needs_every_stored_item() {
-        use zcash_address::unified::{Encoding, Fvk, Ufvk};
+        use zcash_address::unified::{Encoding, Fvk, Revision, Ufvk, Uitem};
         use zcash_protocol::consensus::NetworkType;
         let decode = |items: Vec<Fvk>| {
-            let encoded = Ufvk::try_from_items(items)
+            let items = items.into_iter().map(Uitem::Data).collect();
+            let encoded = Ufvk::try_from_items(Revision::R0, items)
                 .unwrap()
                 .encode(&NetworkType::Regtest);
             UnifiedFullViewingKey::decode(&Network::Regtest, &encoded).unwrap()

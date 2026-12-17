@@ -17,6 +17,7 @@ mod private_enhance;
 mod prove;
 mod public_data;
 pub use private_enhance::PrivateEnhanceRequest;
+mod pq;
 mod scan;
 mod store;
 #[cfg(all(test, feature = "native"))]
@@ -88,6 +89,10 @@ pub fn from_hex(s: &str) -> Result<Vec<u8>, String> {
 /// These accepted-chain blocks exercise the public scanner; they do not prove consensus inclusion.
 #[cfg(all(test, feature = "transparent-inputs"))]
 pub(crate) fn scan_address_fixture_structure(w: &mut WebWallet) {
+    // Upstream permits shielded construction only from NU6.3 on; fixture chains
+    // are short, so regtest tests consistently activate Ironwood at height 2.
+    // Setting one consistent value is race-safe across parallel tests.
+    crate::set_regtest_nu6_3_height_for_thread(2);
     use zcash_client_backend::proto::compact_formats::{CompactBlock, CompactTx, TxOut};
     let blocks: Vec<_> = (w.transparent_next_height()..=w.scanned_height())
         .map(|height| {
@@ -395,7 +400,7 @@ mod tests {
         let pending = w.balance();
         assert_eq!(pending.transparent_available, 0);
         assert!(
-            pending.orchard_pending > 0,
+            pending.orchard_pending + pending.ironwood_pending > 0,
             "shield change is pending until mined"
         );
         let hist = w.history(5);
@@ -430,11 +435,11 @@ mod tests {
         let hits = w2.apply_raw_tx(&raw).unwrap();
         assert!(hits > 0);
         assert!(
-            w2.balance().orchard_pending > 0,
-            "mempool inbound orchard shows as pending"
+            w2.balance().orchard_pending + w2.balance().ironwood_pending > 0,
+            "mempool inbound shielded output shows as pending"
         );
 
-        let pending_orchard = pending.orchard_pending;
+        let pending_shielded = pending.orchard_pending + pending.ironwood_pending;
         let batch_block = w
             .mined_raw_tx_block(&raw, 1_700_000_000)
             .unwrap_or_else(|e| panic!("compact block for shield: {e}"));
@@ -472,14 +477,15 @@ mod tests {
         assert!(w.cached_scan_keys.is_some());
         let after = w.balance();
         assert!(
-            after.orchard_available >= pending_orchard,
+            after.orchard_available + after.ironwood_available >= pending_shielded,
             "mined shield change should be spendable under MIN policy (avail={} pending_before={})",
-            after.orchard_available,
-            pending_orchard
+            after.orchard_available + after.ironwood_available,
+            pending_shielded
         );
         assert_eq!(
-            after.orchard_pending, 0,
-            "pending orchard should clear once the compact block is applied"
+            after.orchard_pending + after.ironwood_pending,
+            0,
+            "pending shielded balance should clear once the compact block is applied"
         );
         let hist = w.history(5);
         assert_eq!(hist[0].status(), "mined");

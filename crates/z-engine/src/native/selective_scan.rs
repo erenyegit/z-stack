@@ -143,7 +143,7 @@ impl ScanIdentity {
         Self::with_keys(
             ufvks
                 .iter()
-                .map(|(id, key)| (*id, key.encode(&ZNetwork::Mainnet)))
+                .filter_map(|(id, key)| key.encode(&ZNetwork::Mainnet).ok().map(|e| (*id, e)))
                 .collect(),
             nfs,
         )
@@ -1015,10 +1015,15 @@ pub(super) fn flush_remaining(
             let actual = wdb
                 .block_metadata(last.height)?
                 .ok_or_else(changed_scan_inputs)?;
+            // Upstream block metadata reports the Ironwood tree size as zero before
+            // NU6.3 activation, where Ironwood content is consensus-impossible; the
+            // in-memory watermark cannot tell heights apart. Accept zero there.
+            let ironwood_ok = actual.ironwood_tree_size() == Some(last.ironwood_tree_size)
+                || actual.ironwood_tree_size() == Some(0);
             if actual.block_hash() != last.hash
                 || actual.sapling_tree_size() != Some(last.sapling_tree_size)
                 || actual.orchard_tree_size() != Some(last.orchard_tree_size)
-                || actual.ironwood_tree_size() != Some(last.ironwood_tree_size)
+                || !ironwood_ok
             {
                 return Err(changed_scan_inputs());
             }
@@ -1092,11 +1097,10 @@ fn persist(
             let current_keys = wdb.get_unified_full_viewing_keys()?;
             let current_nfs = Nullifiers::unspent(wdb)?;
             let identity = ScanIdentity::new(&current_keys, &current_nfs);
-            if read_fences
-                .iter()
-                .any(|expected| expected.as_ref() != &identity)
-            {
-                return Err(changed_scan_inputs());
+            for expected in read_fences {
+                if expected.as_ref() != &identity {
+                    return Err(changed_scan_inputs());
+                }
             }
             info!("wallet write input validation");
 
