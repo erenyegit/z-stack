@@ -12,18 +12,13 @@ use std::{
     net::TcpListener,
     time::Duration,
 };
+use z_enhance_pir::fixture_server as fixture;
 use zcash_client_backend::{
     data_api::enhance_pir::{EnhanceRecord, EnhanceRecordParts, EnhanceTransactionMetadata},
     proto::compact_formats::{ChainMetadata, CompactBlock, CompactOrchardAction, CompactTx},
 };
 use zcash_note_encryption::Domain;
 use zip32::Scope;
-mod fixture {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../z-enhance-pir/tests/fixture.rs"
-    ));
-}
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let account = z_engine::keys::account_from_mnemonic(
         z_engine::keys::REGTEST_FAUCET_MNEMONIC,
@@ -119,7 +114,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|(_, v)| v.trim().parse::<usize>())
             .collect::<Result<Vec<_>, _>>()?;
         let length = lengths.first().copied().unwrap_or(0);
-        if lengths.len() > 1 || length > 282740 {
+        if lengths.len() > 1 || length > 207988 {
             continue;
         }
         let mut body = vec![0; length];
@@ -128,7 +123,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let (status, bytes) = if first == "GET /metadata HTTP/1.1" && body.is_empty() {
             (200, metadata.clone())
-        } else if first == "POST /query HTTP/1.1" && body.len() == 110708 {
+        } else if first == "POST /query HTTP/1.1" && body.len() == 50292 {
             (200, server.answer(&body))
         } else {
             (400, vec![])
