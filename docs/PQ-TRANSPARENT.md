@@ -6,7 +6,7 @@
 | --- | --- |
 | z-engine native (`native` feature) | Full: provision, discovery, issue, quote, send, resubmit |
 | z-wallet CLI | `pq-status`, `pq-sync`, `pq-address` (`--pq-only` for the migration receiver), `pq-quote`, `pq-send` |
-| wasm / web SDK | Not yet. The PQ persistence and discovery layer is sqlite-only in wallet-libraries 0.2.0-rc.8; a web-store backend is tracked work. Key derivation itself (`zakura-pq-keys`) is pure crypto and wasm-portable. |
+| wasm / web SDK (engine client, experimental `/engine` surface) | Receive, scan, quote, send, shielded-funded send to a PQ receiver, resubmit and reserve inspection: `pqReceive`, `pqScan`, `pqQuote`, `pqSend`, `pqShieldedQuote`, `pqShieldedSend`, `pqReserves`, `pqResubmit`, `pqDropReserve`. The wasm wallet has no relational store, so `web/pq.rs` re-derives keys from the seed and treats indexer history as the coin source; the SDK persists signed bytes in its encrypted snapshot before broadcast. Not on the stable root export surface. |
 
 ## The user migration path
 
@@ -52,6 +52,10 @@ t-address savings):
   scratch.
 
 ## Regtest verification (performed 2026-12-16)
+
+Repeatable as `crates/z-engine/tests/pq_regtest.rs` (see
+[RELEASE.md](RELEASE.md#nu8-post-quantum-transparent-acceptance)); re-run on
+zakurad 1.10.2 + zingod 1.3.0 on 2026-12-19, fresh and reused chain.
 
 On zakurad 1.10.1 + zingod 1.3.0, NU6.3@150/NU7@170/NU8@200, at tip ~226:
 

@@ -1,11 +1,11 @@
 # Package builds and verification
 
-The current preview is [`0.1.0-alpha.17`](https://github.com/tzarebczan/z-stack/releases/tag/v0.1.0-alpha.17),
+The current preview is [`0.1.0-alpha.18`](https://github.com/tzarebczan/z-stack/releases/tag/v0.1.0-alpha.18),
 with NU8 and post-quantum transparent support, NU7 consensus and downloadable archives. Alpha.1 and alpha.2 predate NU7. Packages are not published to npm or Cargo. The browser SDK includes
 production WASM engines, so an app consuming built packages does not need Rust. See the
 [walkthrough](GETTING-STARTED.md) and [support limits](SUPPORT.md).
 
-The alpha.17 preview includes the optional gift-card archive introduced in alpha.10.
+The alpha.18 preview includes the optional gift-card archive introduced in alpha.10.
 Alpha.12 through alpha.14 were source versions without downloadable releases. Alpha.9
 predates gift cards and remains available with its original assets and checksums.
 
@@ -68,7 +68,10 @@ do not substitute a newer crypto engine during routine packaging.
 ## NU7 acceptance
 
 Use [Zakura 1.6.0](https://github.com/zakura-core/zakura/releases/tag/v1.6.0)
-or a compatible later validator and a matching light server. The official
+or a compatible later validator and a matching light server. This legacy NU7
+fixture is not the NU8 acceptance path: NU8 regtest needs zakurad 1.10.1 or
+later with zingod 1.3.0 (see [PQ-TRANSPARENT.md](PQ-TRANSPARENT.md#regtest-verification-performed-2026-12-16)
+and [UPSTREAM.md](UPSTREAM.md)). The official
 Zaino 0.10.1 image passed `ironwood_turnstile_shield_send` before NU7, but rejects
 the published NU7 branch ID on this fixture; see the
 [official release check](../infra/nu7/README.md#official-release-check).
@@ -111,6 +114,33 @@ Z_STACK_REGTEST=1 cargo test -p z-engine --features native --test regtest \
   nu7_shielded_roundtrip --release -- --ignored --nocapture
 pnpm regtest:native:down
 ```
+
+## NU8 post-quantum transparent acceptance
+
+NU8 needs zakurad 1.10.1 or later (Coffer bootstrap currently needs 1.10.0, so use
+1.10.2 here) and zingod 1.3.0, not Zaino. Verify the downloaded binaries against
+their release checksums. `scripts/regtest-native.mjs` starts zingod when `ZINGOD`
+is set, and zingod reads the activation schedule from the validator, so the
+validator and the client must agree on all three heights:
+
+```sh
+export ZAKURAD=/path/to/zakurad ZINGOD=/path/to/zingod
+export Z_STACK_REGTEST_DIR=/path/to/disposable-nu8-chain
+export Z_STACK_REGTEST_NU6_3=150 Z_STACK_REGTEST_NU7=170 Z_STACK_REGTEST_NU8=200
+pnpm regtest:native:up
+Z_STACK_REGTEST=1 cargo test -p z-engine --test pq_regtest -- --ignored --nocapture --test-threads=1
+pnpm regtest:native:down
+```
+
+`pq_regtest` mines past NU8 itself, moves the faucet's coinbase through the shielded
+pool to ordinary legacy transparent funds (PQ spending never selects coinbase),
+migrates 0.5 ZEC to a PQ receiver, spends part of it to a legacy address, and
+drains the rest with a send-max. It passes on a fresh chain and on a reused one.
+
+The validator and light server use fixed loopback ports (29232, 28233, 28137,
+28080). If an earlier fixture, such as one under `~/.local/share/z-stack/regtest`,
+is still running, the new validator panics on the bind and `up` can still report
+the old chain's height as ready. Check `ss -ltnp` for those ports before `up`.
 
 ## Browser acceptance
 
@@ -243,10 +273,10 @@ manually with the `dry-run` input enabled (the default): everything except tag
 and release creation executes, and the staged assets plus the verification
 receipt are uploaded as a workflow artifact for inspection.
 
-After publication, the `nu7-container` workflow reacts to the `published`
-event and attaches its container build receipt to the same release when its
-funded acceptance passes; that flow is independent and not part of this
-pipeline. Application deploys remain application-owned and separate.
+Nothing runs automatically after publication. The `nu7-container` workflow that
+used to attach a container receipt was retired because its funded acceptance
+targeted the NU7 fixture, not the NU8 stack. Application deploys remain
+application-owned and separate.
 
 ## Assemble downloadable release assets manually (fallback)
 
@@ -268,13 +298,13 @@ pnpm pack:base
 pnpm pack:gift-cards
 pnpm bundle:preview
 cd artifacts
-sha256sum z-stack-core-0.1.0-alpha.17.tgz z-stack-passkey-0.1.0-alpha.17.tgz \
-  z-stack-sdk-0.1.0-alpha.17.tgz z-stack-base-0.1.0-alpha.17.tgz \
-  z-stack-gift-cards-0.1.0-alpha.17.tgz z-stack-solana-0.1.0-alpha.17.tgz \
-  z-stack-swaps-0.1.0-alpha.17.tgz \
-  z-stack-preview-0.1.0-alpha.17.tgz > SHA256SUMS-alpha.17
-sha256sum --quiet -c SHA256SUMS-alpha.17
-# macOS: generate with shasum -a 256; verify with shasum -q -a 256 -c SHA256SUMS-alpha.17.
+sha256sum z-stack-core-0.1.0-alpha.18.tgz z-stack-passkey-0.1.0-alpha.18.tgz \
+  z-stack-sdk-0.1.0-alpha.18.tgz z-stack-base-0.1.0-alpha.18.tgz \
+  z-stack-gift-cards-0.1.0-alpha.18.tgz z-stack-solana-0.1.0-alpha.18.tgz \
+  z-stack-swaps-0.1.0-alpha.18.tgz \
+  z-stack-preview-0.1.0-alpha.18.tgz > SHA256SUMS-alpha.18
+sha256sum --quiet -c SHA256SUMS-alpha.18
+# macOS: generate with shasum -a 256; verify with shasum -q -a 256 -c SHA256SUMS-alpha.18.
 ```
 
 Use a directory with exactly one preview bundle for this version. Upload these
@@ -297,7 +327,7 @@ pnpm bundle:preview
 ```
 
 The optional `z-stack-zaino-image.json` asset is a container build receipt, separate
-from the SDK archives. `SHA256SUMS-alpha.17` covers only its named files; a passing
+from the SDK archives. `SHA256SUMS-alpha.18` covers only its named files; a passing
 checksum does not verify additional downloads. Verify the receipt's GitHub artifact
 attestation separately with `gh attestation verify z-stack-zaino-image.json --repo tzarebczan/z-stack`, then use its immutable image digest. The SDK preview does not
 need this container or receipt.
